@@ -1,0 +1,159 @@
+# ============================================================
+# Teachera — GitHub Actions Build & Deploy
+# ============================================================
+#
+# Bu workflow Node.js'i GitHub'ın sunucularında çalıştırır,
+# senin bilgisayarına Node.js kurman GEREKMEZ.
+#
+# İKİ İŞ YAPAR:
+#   1. build  → pnpm install + pnpm build → dist/ artifact olarak indirilir
+#   2. deploy → (opsiyonel) FTP ile dist/ içeriğini cPanel'e yükler
+#
+# KULLANIM:
+#   • GitHub'a push et → Actions sekmesinden dist/ artifact'ini indir
+#   • FTP deploy için GitHub repo Settings > Secrets'a şunları ekle:
+#       FTP_SERVER   → teach-era.com (veya sunucu IP)
+#       FTP_USERNAME → u1682534
+#       FTP_PASSWORD → cPanel şifren
+#
+# ============================================================
+
+name: Teachera Build & Deploy
+
+on:
+  push:
+    branches: [main, master]
+  # Manuel tetikleme (Actions sekmesinden "Run workflow" butonu)
+  workflow_dispatch:
+
+# Aynı anda birden fazla workflow çalışmasın
+concurrency:
+  group: build-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ──────────────────────────────────────────────
+  # JOB 1: Build
+  # ──────────────────────────────────────────────
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      # react ve react-dom peer dependency olarak tanımlı,
+      # pnpm strict mode'da otomatik kurmaz — açıkça ekliyoruz
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Install peer dependencies
+        run: pnpm add react@18.3.1 react-dom@18.3.1
+
+      # prebuild script (download-figma-assets.mjs) FIGMA_PREVIEW_URL
+      # olmadan çalışır ama görsel indiremez — Vite plugin'deki
+      # Unsplash fallback devreye girer, build KIRILMAZ
+      - name: Build project
+        run: pnpm build
+
+      # SPA routing için .htaccess oluştur (Apache/cPanel)
+      - name: Generate .htaccess for SPA routing
+        run: |
+          cat > dist/.htaccess << 'EOF'
+          # ============================================================
+          # Teachera SPA — Apache Rewrite Rules
+          # teach-era.com | cPanel (Natro)
+          # ============================================================
+
+          RewriteEngine On
+
+          # HTTPS yönlendirmesi
+          RewriteCond %{HTTPS} off
+          RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+          # www → non-www (tercih edilen domain)
+          RewriteCond %{HTTP_HOST} ^www\.teach-era\.com [NC]
+          RewriteRule ^(.*)$ https://teach-era.com/$1 [L,R=301]
+
+          # Mevcut dosya veya dizin varsa dokunma
+          RewriteCond %{REQUEST_FILENAME} !-f
+          RewriteCond %{REQUEST_FILENAME} !-d
+
+          # Geri kalan her şeyi index.html'e yönlendir (SPA routing)
+          RewriteRule ^ /index.html [L]
+
+          # ─── Performans: Cache Headers ───
+          <IfModule mod_expires.c>
+            ExpiresActive On
+            # Hashed asset dosyaları (JS, CSS) — 1 yıl cache
+            ExpiresByType text/css "access plus 1 year"
+            ExpiresByType application/javascript "access plus 1 year"
+            # Görseller — 1 ay cache
+            ExpiresByType image/png "access plus 1 month"
+            ExpiresByType image/jpeg "access plus 1 month"
+            ExpiresByType image/webp "access plus 1 month"
+            ExpiresByType image/svg+xml "access plus 1 month"
+            # HTML — cache yok (her zaman güncel)
+            ExpiresByType text/html "access plus 0 seconds"
+          </IfModule>
+
+          # ─── Sıkıştırma: Gzip ───
+          <IfModule mod_deflate.c>
+            AddOutputFilterByType DEFLATE text/html text/css application/javascript application/json image/svg+xml
+          </IfModule>
+          EOF
+
+      # dist/ klasörünü indirilebilir artifact olarak yükle
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teachera-dist
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────
+  # JOB 2: FTP Deploy (Opsiyonel)
+  # ──────────────────────────────────────────────
+  # Bu job SADECE FTP secret'ları tanımlıysa çalışır.
+  # Tanımlı değilse otomatik atlanır.
+  deploy:
+    name: Deploy to cPanel (FTP)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # FTP_SERVER secret'ı yoksa bu job atlanır
+    if: ${{ vars.ENABLE_FTP_DEPLOY == 'true' }}
+
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: teachera-dist
+          path: dist/
+
+      - name: Deploy via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: ./dist/
+          server-dir: /public_html/
+          # Sadece değişen dosyaları yükle (hızlı deploy)
+          state-name: .ftp-deploy-sync-state.json
+          # Sunucuda olup lokalde olmayan dosyaları SİLME
+          dangerous-clean-slate: false

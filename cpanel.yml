@@ -1,0 +1,40 @@
+---
+# ============================================================
+# Teachera - cPanel Git Deployment (Node.js OLMADAN)
+# Domain: teach-era.com | cPanel User: u1682534
+# ============================================================
+#
+# ONEMLI: Natro paketinde Node.js aktif degildir.
+# Bu nedenle build islemi LOKAL makinede yapilmalidir.
+#
+# WORKFLOW:
+#   1. Lokal makinede: pnpm build (veya npm run build)
+#   2. dist/ klasoru icindeki TUM dosyalari Git repo'ya commit'le
+#   3. cPanel > Git Version Control > Pull or Deploy
+#   4. Bu yml dosyasi dist/ icerigini public_html/ altina kopyalar
+#
+# ALTERNATIF (Git kullanmadan):
+#   1. Lokal makinede: pnpm build
+#   2. cPanel > Dosya Yoneticisi > public_html/
+#   3. dist/ icerigini (index.html, assets/, .htaccess) yukle
+#
+# ============================================================
+
+deployment:
+  tasks:
+    # Deployment hedef dizini
+    - export DEPLOYPATH=/home/u1682534/public_html/
+
+    # Hedef dizini olustur (zaten varsa hata vermez)
+    - /bin/mkdir -p $DEPLOYPATH
+
+    # dist/ klasoru repo'da mevcutsa icerigi kopyala
+    # (lokal build sonrasi dist/ commit'lenmis olmali)
+    - /bin/cp -R dist/* $DEPLOYPATH 2>/dev/null || echo "UYARI: dist/ klasoru bulunamadi. Lokal build alinmis mi?"
+
+    # .htaccess dosyasini kopyala (gizli dosya ayri kopyalanir)
+    - /bin/cp dist/.htaccess $DEPLOYPATH/.htaccess 2>/dev/null || echo "UYARI: .htaccess bulunamadi."
+
+    # Eski cache'lenmis dosyalari temizle (opsiyonel)
+    # Asagidaki satirin basindaki # isaretini kaldirarak aktif edin
+    # - /bin/rm -rf $DEPLOYPATH/assets/ && /bin/cp -R dist/assets/ $DEPLOYPATH/assets/
